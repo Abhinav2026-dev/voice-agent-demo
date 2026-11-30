@@ -1,0 +1,80 @@
+# Voice agent demo (ElevenLabs)
+
+One button talks to your ElevenLabs agent in the browser. After the call, the page shows the summary,
+recording and transcript.
+
+## Run it
+
+1. Install Node 18 or newer, then in this folder run `npm install`.
+2. Copy `.env.example` to `.env` and set `ELEVENLABS_AGENT_ID` (the `agent_...` part of the ElevenLabs address bar).
+3. Run `npm start` and open http://localhost:3000.
+
+With only the agent ID, the agent must be public (turn authentication off in its Security tab).
+The call works, and the call button shows live text. For results after the call, add one of the options below.
+
+## Get the summary, recording and transcript after the call
+
+**Option A: pull from the API (easiest, no public URL).**
+Put your ElevenLabs API key in `.env` as `ELEVENLABS_API_KEY`, then restart.
+The server fetches the finished conversation from ElevenLabs when the page asks.
+With a key, the server also hands the browser a short-lived call token, so the agent can stay private
+(turn authentication on in the Security tab).
+
+**Option B: webhook (this is what production would use).**
+1. Start a tunnel so ElevenLabs can reach your machine, for example `ngrok http 3000`.
+2. In ElevenLabs, open the ElevenAgents settings page and create a post-call webhook with the URL
+   `https://YOUR-TUNNEL-URL/api/elevenlabs/webhook`. Copy the secret it shows into `.env` as
+   `ELEVENLABS_WEBHOOK_SECRET`, then restart.
+3. Turn on "Send audio data" for the webhook if you want recordings.
+
+Results are saved under `data/<conversation_id>/`. Each webhook is verified with the secret before it is trusted.
+
+## Try the results card without a call
+
+With the server running and the webhook secret set:
+
+    node scripts/simulate-webhook.js conv_test123456
+
+Then open http://localhost:3000/api/conversations/conv_test123456 to see the saved data.
+
+## Safety notes
+
+- `MAX_SECONDS` in `public/index.html` ends every call after 4 minutes.
+- `SESSIONS_PER_MINUTE` in `.env` limits call attempts per visitor.
+- Keep `.env` private. The API key never reaches the browser.
+- A public agent can be used by anyone with its ID, so do not share the page while it runs.
+- This is a demo. Before production, pin the SDK version, add real sign-in or one-time links, set a data
+  retention period, and get legal sign-off on the AI disclosure and recording message.
+
+## "Call me now" prototype (AI phones the prospect)
+
+A prospect asks for a call on `/callback.html`, ticks a consent box, and the agent phones them.
+Requests are stored in `data/callbacks.json`, which is a local prototype store, not a production database.
+
+### Run it safely: fake mode first
+1. Keep `CALLBACK_MODE=fake` in `.env`. Nothing is dialed; the status is simulated.
+2. Start the server (`node server.lean.js`) and open http://localhost:3000/callback.html.
+3. Tick the consent box, enter a US-style number such as `(415) 555-0142`, and click "Call me now".
+   Watch the status move from dialing to ringing to in call to finished.
+4. Open `data/callbacks.json` to see the saved consent evidence.
+
+### Then a real test call to your own phone
+1. Import your Twilio number in ElevenLabs (Phone Numbers tab) and run `node scripts/call-me.js list` to find its ID.
+2. In `.env` set `CALLBACK_MODE=test`, `ELEVENLABS_PHONE_NUMBER_ID`, `ELEVENLABS_AGENT_ID`,
+   `ELEVENLABS_API_KEY`, and `TEST_ALLOWLIST=+1YOURNUMBER` (your own phone, E.164 format).
+3. Restart the server, open `/callback.html`, and request a call to that number.
+   In test mode, any number that is not in `TEST_ALLOWLIST` is refused.
+
+### Checks the service makes before dialing
+consent ticked and wording version matches; valid number; US or Canada only (allowlisted test numbers exempt);
+suppression list (`data/suppression.txt`, one +E.164 number per line); optional calling window (`CALL_HOURS`);
+per-IP limit and a per-number cooldown.
+
+### Known gaps (do not skip before any live use)
+- The consent wording is a DRAFT. Legal must write and approve it.
+- There is no "live" mode on purpose.
+- The calling window uses one time zone for everyone; real use needs the prospect's own time.
+- No proof that the number belongs to the person asking (for example a verification code).
+- No voicemail or answering-machine handling yet, and no webhook for call-failure events.
+- Status names from ElevenLabs are read from its API and should be checked on a real call.
+- `data/` holds phone numbers and consent records: keep it out of Git and delete it when testing ends.

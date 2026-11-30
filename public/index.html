@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talk to our AI assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ground: #eef2f1;
+    --panel: #f9fbfa;
+    --ink: #14262c;
+    --muted: #4d6168;
+    --line: #c7d3d0;
+    --accent: #2447c9;
+    --accent-ink: #ffffff;
+    --live: #14262c;
+    --error: #b3261e;
+    --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+    --body: "Public Sans", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font: 400 1.0625rem/1.55 var(--body);
+  }
+  main {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: clamp(1.5rem, 5vw, 4rem) clamp(1.25rem, 4vw, 2.5rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: clamp(2rem, 6vw, 5rem);
+    align-items: start;
+  }
+  h1 {
+    margin: 0 0 1rem;
+    font: 700 clamp(2.25rem, 5vw, 3.5rem)/1.04 var(--display);
+    letter-spacing: -0.02em;
+  }
+  h2 { margin: 0 0 0.75rem; font: 600 1.125rem/1.3 var(--display); }
+  h3 { margin: 1.25rem 0 0.35rem; font: 600 0.9375rem/1.3 var(--display); color: var(--muted); }
+  .lede { margin: 0 0 2.25rem; max-width: 34ch; color: var(--muted); }
+
+  /* The one control */
+  .call { display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+  .orb {
+    position: relative;
+    width: 168px; height: 168px;
+    border: 0; border-radius: 50%;
+    background: var(--accent); color: var(--accent-ink);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem;
+    font: 600 1rem/1.2 var(--body);
+    cursor: pointer;
+    transition: background-color .2s ease, transform .15s ease;
+  }
+  .orb:hover:not(:disabled) { transform: scale(1.03); }
+  .orb:active:not(:disabled) { transform: scale(0.98); }
+  .orb:disabled { cursor: progress; }
+  .orb:focus-visible { outline: 3px solid var(--ink); outline-offset: 5px; }
+  .orb svg { width: 40px; height: 40px; }
+  .orb .icon-stop { display: none; }
+  .orb::after {
+    content: ""; position: absolute; inset: -10px; border-radius: 50%;
+    border: 2px solid transparent; pointer-events: none;
+  }
+  body[data-state="connecting"] .orb { background: var(--muted); }
+  body[data-state="connecting"] .orb::after {
+    border-color: var(--muted) transparent transparent transparent;
+    animation: spin 0.9s linear infinite;
+  }
+  body[data-state="live"] .orb { background: var(--live); }
+  body[data-state="live"] .orb .icon-mic { display: none; }
+  body[data-state="live"] .orb .icon-stop { display: block; }
+  body[data-state="live"] .orb::after {
+    border-color: var(--accent);
+    animation: breathe 1.8s ease-in-out infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe {
+    0%, 100% { transform: scale(1); opacity: 0.9; }
+    50% { transform: scale(1.09); opacity: 0.35; }
+  }
+
+  .readout { flex: 1 1 8rem; min-width: 0; }
+  .status { margin: 0; font-weight: 600; }
+  .status[data-tone="error"] { color: var(--error); }
+  .timer { margin: 0.15rem 0 0; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.55em; }
+
+  .disclosure { margin: 0 0 2.5rem; max-width: 40ch; color: var(--muted); font-size: 0.9375rem; }
+
+  .try ul { margin: 0; padding: 0; list-style: none; }
+  .try li { padding: 0.55rem 0; border-top: 1px solid var(--line); }
+  .try li:last-child { border-bottom: 1px solid var(--line); }
+
+  /* Right column */
+  .right { display: grid; gap: 1.5rem; }
+  .log, .result {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1.25rem;
+  }
+  .log { min-height: 22rem; max-height: 60vh; display: flex; flex-direction: column; padding-bottom: 0.5rem; }
+  .transcript { list-style: none; margin: 0; padding: 0; }
+  #transcript { overflow-y: auto; flex: 1; }
+  .transcript li { margin: 0 0 1rem; padding-left: 0.9rem; border-left: 3px solid var(--line); }
+  .transcript li[data-role="ai"] { border-left-color: var(--accent); }
+  .transcript li[data-role="user"] { border-left-color: var(--ink); }
+  .transcript li[data-role="note"] { color: var(--muted); font-size: 0.9375rem; }
+  .transcript li.empty { border-left: 0; padding-left: 0; color: var(--muted); }
+  .who { display: block; font-size: 0.8125rem; font-weight: 600; color: var(--muted); margin-bottom: 0.1rem; }
+
+  /* After-call card */
+  .result[hidden], [hidden] { display: none !important; }
+  .result-status { margin: 0; color: var(--muted); }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; margin: 0; font-size: 0.9375rem; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; }
+  #summary { margin: 0; }
+  audio { width: 100%; margin-top: 0.25rem; }
+  details { margin-top: 1.25rem; }
+  summary { cursor: pointer; font-weight: 600; }
+  summary:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  #finalTranscript { margin-top: 0.9rem; max-height: 22rem; overflow-y: auto; }
+
+  @media (max-width: 860px) {
+    main { grid-template-columns: minmax(0, 1fr); }
+    .log { min-height: 16rem; max-height: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .orb, .orb::after { transition: none; animation: none !important; }
+  }
+</style>
+</head>
+<body data-state="idle">
+<main>
+  <section aria-labelledby="title">
+    <h1 id="title">Talk to our AI assistant</h1>
+    <p class="lede">Ask about BrightPath Data's services. It answers by voice, right in your browser.</p>
+
+    <div class="call">
+      <button id="callBtn" class="orb" type="button" aria-describedby="status">
+        <svg class="icon-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+          <path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path>
+        </svg>
+        <svg class="icon-stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+        </svg>
+        <span id="orbLabel">Start talking</span>
+      </button>
+      <div class="readout">
+        <p class="status" id="status" role="status" aria-live="polite">Ready when you are</p>
+        <p class="timer" id="timer"></p>
+      </div>
+    </div>
+
+    <p class="disclosure">You're speaking with an AI assistant. The conversation may be recorded.</p>
+
+    <div class="try">
+      <h2>Questions to try</h2>
+      <ul>
+        <li>What does BrightPath Data do?</li>
+        <li>How long would a 20,000-record list take?</li>
+        <li>Do you work with HubSpot?</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="right">
+    <section class="log" aria-labelledby="logTitle">
+      <h2 id="logTitle">Conversation</h2>
+      <ol id="transcript" class="transcript" aria-live="polite">
+        <li class="empty">Your conversation appears here as you talk.</li>
+      </ol>
+    </section>
+
+    <section class="result" id="result" aria-labelledby="resultTitle" hidden>
+      <h2 id="resultTitle">After the call</h2>
+      <p class="result-status" id="resultStatus" role="status" aria-live="polite"></p>
+      <div id="resultBody" hidden>
+        <h3>Summary</h3>
+        <p id="summary"></p>
+        <h3>Details</h3>
+        <dl class="facts" id="facts"></dl>
+        <h3>Recording</h3>
+        <div id="audioWrap"></div>
+        <details>
+          <summary>Full transcript</summary>
+          <ol id="finalTranscript" class="transcript"></ol>
+        </details>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+  // Loaded for a local demo. Pin an exact version before any production use.
+  import { Conversation } from 'https://cdn.jsdelivr.net/npm/@elevenlabs/client/+esm';
+
+  const MAX_SECONDS = 240;      // hard stop to protect minutes
+  const POLL_EVERY_MS = 3000;   // how often we ask the server for results
+  const POLL_ATTEMPTS = 40;     // about two minutes
+
+  const body = document.body;
+  const btn = document.getElementById('callBtn');
+  const label = document.getElementById('orbLabel');
+  const statusEl = document.getElementById('status');
+  const timerEl = document.getElementById('timer');
+  const log = document.getElementById('transcript');
+  const resultEl = document.getElementById('result');
+  const resultStatus = document.getElementById('resultStatus');
+  const resultBody = document.getElementById('resultBody');
+
+  let conversation = null;
+  let conversationId = null;
+  let active = false;
+  let timerId = null;
+  let startedAt = 0;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function setState(state, text, tone) {
+    body.dataset.state = state;
+    statusEl.textContent = text;
+    statusEl.dataset.tone = tone || '';
+    btn.disabled = state === 'connecting';
+    label.textContent = state === 'live' ? 'End conversation'
+                      : state === 'connecting' ? 'Connecting' : 'Start talking';
+  }
+
+  function addLine(role, text) {
+    const empty = log.querySelector('.empty');
+    if (empty) empty.remove();
+    log.appendChild(makeLine(role, text));
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function makeLine(role, text) {
+    const li = document.createElement('li');
+    li.dataset.role = role;
+    if (role !== 'note') {
+      const who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = role === 'user' ? 'You' : 'Assistant';
+      li.appendChild(who);
+    }
+    li.appendChild(document.createTextNode(text));
+    return li;
+  }
+
+  const fmt = (total) => Math.floor(total / 60) + ':' + String(Math.round(total % 60)).padStart(2, '0');
+
+  function startTimer() {
+    startedAt = Date.now();
+    timerEl.textContent = '0:00 of ' + fmt(MAX_SECONDS);
+    timerId = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      timerEl.textContent = fmt(elapsed) + ' of ' + fmt(MAX_SECONDS);
+      if (elapsed >= MAX_SECONDS) {
+        addLine('note', 'Demo time limit reached, so the conversation ended.');
+        end();
+      }
+    }, 1000);
+  }
+
+  function stopTimer() {
+    clearInterval(timerId);
+    timerId = null;
+    timerEl.textContent = '';
+  }
+
+  // The call ended normally (you ended it, the agent ended it, or the connection closed).
+  function finish() {
+    if (!active) return;
+    active = false;
+    stopTimer();
+    const id = conversationId;
+    conversation = null;
+    setState('idle', 'Conversation ended. Start again any time.');
+    if (id) loadResults(id);
+  }
+
+  // The call never started, or failed to start.
+  function fail(message) {
+    active = false;
+    stopTimer();
+    conversation = null;
+    setState('idle', message, 'error');
+  }
+
+  // ----- after-call results -----
+
+  function resetResults() {
+    resultEl.hidden = true;
+    resultBody.hidden = true;
+    resultStatus.textContent = '';
+    document.getElementById('audioWrap').replaceChildren();
+    document.getElementById('finalTranscript').replaceChildren();
+  }
+
+  async function loadResults(id) {
+    resultEl.hidden = false;
+    resultBody.hidden = true;
+    resultStatus.textContent = 'Preparing your summary. This usually takes a few seconds.';
+    let shown = false;
+
+    for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
+      if (id !== conversationId) return; // a newer call replaced this one
+      try {
+        const r = await fetch('/api/conversations/' + encodeURIComponent(id));
+        const data = await r.json();
+        if (data.ready) {
+          renderResults(id, data);
+          shown = true;
+          // Keep checking only until the recording is available (or there is none).
+          if (!data.hasAudio || data.audioReady) return;
+        }
+      } catch (err) {
+        console.error('results check failed', err);
+      }
+      await sleep(POLL_EVERY_MS);
+    }
+    if (!shown) {
+      resultStatus.textContent = 'Still processing. Check the Conversations tab in ElevenLabs, or reload this page in a minute.';
+    }
+  }
+
+  function renderResults(id, data) {
+    resultStatus.textContent = '';
+    resultBody.hidden = false;
+    document.getElementById('summary').textContent = data.summary || 'No summary was produced for this call.';
+
+    const facts = document.getElementById('facts');
+    facts.replaceChildren();
+    const rows = [];
+    if (data.durationSecs != null) rows.push(['Length', fmt(data.durationSecs)]);
+    if (data.callSuccessful) rows.push(['Outcome', data.callSuccessful]);
+    for (const [key, item] of Object.entries(data.dataCollection || {})) {
+      const value = item && typeof item === 'object' ? item.value : item;
+      if (value !== null && value !== undefined && value !== '') rows.push([key.replace(/_/g, ' '), String(value)]);
+    }
+    rows.push(['Source', data.source === 'webhook' ? 'Delivered by webhook' : 'Fetched from the API']);
+    for (const [k, v] of rows) {
+      const dt = document.createElement('dt'); dt.textContent = k;
+      const dd = document.createElement('dd'); dd.textContent = v;
+      facts.append(dt, dd);
+    }
+
+    const audioWrap = document.getElementById('audioWrap');
+    if (!data.hasAudio) {
+      audioWrap.textContent = 'No recording is stored for this call. Check the agent\'s audio retention setting.';
+    } else if (!data.audioReady) {
+      audioWrap.textContent = 'The recording is still being delivered. It will appear here shortly.';
+    } else if (!audioWrap.querySelector('audio')) {
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.preload = 'none';
+      audio.src = '/api/conversations/' + encodeURIComponent(id) + '/audio';
+      audioWrap.replaceChildren(audio);
+    }
+
+    const list = document.getElementById('finalTranscript');
+    list.replaceChildren();
+    for (const turn of data.transcript || []) {
+      list.appendChild(makeLine(turn.role === 'user' ? 'user' : 'ai', turn.message));
+    }
+  }
+
+  // ----- the call itself -----
+
+  async function start() {
+    resetResults();
+    conversationId = null;
+    setState('connecting', 'Asking for microphone access');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+    } catch (err) {
+      fail('Microphone blocked. Allow it in your browser settings and try again.');
+      return;
+    }
+
+    setState('connecting', 'Connecting to the assistant');
+    let session;
+    try {
+      const r = await fetch('/api/session');
+      session = await r.json();
+      if (!r.ok) throw new Error(session.error || 'Could not start a session');
+    } catch (err) {
+      fail(err.message);
+      return;
+    }
+    const credentials = session.mode === 'token'
+      ? { conversationToken: session.conversationToken }
+      : { agentId: session.agentId };
+
+    try {
+      conversation = await Conversation.startSession({
+        ...credentials,
+        // Values the agent prompt uses as {{name}} style variables, from config/campaign.json.
+        dynamicVariables: session.dynamicVariables || {},
+        onStatusChange: (arg) => {
+          const s = typeof arg === 'string' ? arg : arg && arg.status;
+          if (s === 'disconnected') finish();
+        },
+        onDisconnect: () => finish(),
+        onMessage: (m) => {
+          const text = m && (m.message || m.text);
+          const who = m && (m.source || m.role);
+          if (text) addLine(who === 'user' ? 'user' : 'ai', text);
+        },
+        onError: (e) => {
+          console.error('ElevenLabs error', e);
+          addLine('note', 'Connection problem. See the browser console for details.');
+        }
+      });
+      conversationId = conversation.getId();
+      active = true;
+      setState('live', 'Connected. Speak when you are ready.');
+      startTimer();
+    } catch (err) {
+      console.error(err);
+      fail('Could not connect. Check the agent ID, and the Security settings if the agent requires authentication.');
+    }
+  }
+
+  async function end() {
+    const c = conversation;
+    if (!c) return;
+    try { await c.endSession(); } catch (err) { console.error(err); }
+    finish();
+  }
+
+  btn.addEventListener('click', () => {
+    if (active) end(); else start();
+  });
+  window.addEventListener('pagehide', () => { if (active) end(); });
+</script>
+</body>
+</html>

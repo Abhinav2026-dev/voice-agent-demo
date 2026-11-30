@@ -1,0 +1,18 @@
+{
+  "client_name": "BrightPath Data",
+  "campaign_name": "Data health survey",
+  "variables": {
+    "client_name": "BrightPath Data",
+    "campaign_name": "Data health survey",
+    "first_name": "there",
+    "job_title": "unknown",
+    "company": "unknown",
+    "crm": "unknown",
+    "pain_phrase": "unknown",
+    "next_step_phrase": "unknown",
+    "timeline_phrase": "unknown",
+    "extra_focus": "none",
+    "lead_tier": "warm",
+    "opening_question": "What does that look like for you day to day?"
+  }
+}

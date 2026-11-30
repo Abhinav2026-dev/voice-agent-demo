@@ -1,0 +1,35 @@
+    client_name
+    BrightPath Data
+
+    campaign_name
+    B2B Data Health Benchmark
+
+    first_name
+    John
+
+    job_title
+    Director, Revenue Operations
+
+    company
+    Meridian Freight Software
+
+    crm
+    Salesforce
+
+    pain_phrase
+    high bounce rates and outdated contacts
+
+    next_step_phrase
+    cleaning and verifying your existing CRM data
+
+    timeline_phrase
+    within the next three months
+
+    extra_focus
+    reactivating old webinar and event lists
+
+    lead_tier
+    hot
+
+    opening_question
+    When emails bounce, how much does that slow your reps down?

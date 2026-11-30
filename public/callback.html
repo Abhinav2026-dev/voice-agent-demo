@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request a call from our AI assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ground: #eef2f1; --panel: #f9fbfa; --ink: #14262c; --muted: #4d6168; --line: #c7d3d0;
+    --accent: #2447c9; --accent-ink: #ffffff; --error: #b3261e; --ok: #1d6b45;
+    --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+    --body: "Public Sans", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ground); color: var(--ink); font: 400 1.0625rem/1.55 var(--body); }
+  main { max-width: 640px; margin: 0 auto; padding: clamp(1.5rem, 5vw, 4rem) clamp(1.25rem, 4vw, 2rem); }
+  h1 { margin: 0 0 1rem; font: 700 clamp(2.1rem, 5vw, 3.2rem)/1.05 var(--display); letter-spacing: -0.02em; }
+  .lede { margin: 0 0 1.75rem; color: var(--muted); max-width: 40ch; }
+  .banner { margin: 0 0 1.5rem; padding: 0.6rem 0.9rem; border-left: 4px solid var(--error); background: var(--panel); font-size: 0.9375rem; }
+  .banner[hidden] { display: none; }
+  label { display: block; margin: 0 0 0.3rem; font-weight: 600; font-size: 0.9375rem; }
+  input[type="text"], input[type="tel"] {
+    width: 100%; padding: 0.7rem 0.8rem; font: inherit; color: var(--ink);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  }
+  input:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .field { margin: 0 0 1.1rem; }
+  .hint { margin: 0.3rem 0 0; color: var(--muted); font-size: 0.875rem; }
+  .consent { display: flex; gap: 0.7rem; align-items: flex-start; margin: 1.4rem 0; padding: 0.9rem; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  .consent input { margin-top: 0.3rem; width: 1.15rem; height: 1.15rem; flex: none; }
+  .consent label { margin: 0; font-weight: 400; font-size: 0.9375rem; }
+  .notice { margin: 0 0 1.4rem; color: var(--muted); font-size: 0.9375rem; }
+  button.go {
+    padding: 0.85rem 1.6rem; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-ink);
+    font: 600 1.0625rem var(--body); cursor: pointer;
+  }
+  button.go:disabled { background: var(--muted); cursor: progress; }
+  .error { margin: 0 0 1rem; color: var(--error); font-weight: 600; min-height: 1.5em; }
+  .status { margin-top: 2rem; padding: 1.1rem 1.2rem; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+  .status[hidden] { display: none; }
+  .status h2 { margin: 0 0 0.4rem; font: 600 1.125rem/1.3 var(--display); }
+  .status p { margin: 0; }
+  .steps { display: flex; gap: 0.4rem; margin: 0 0 0.9rem; padding: 0; list-style: none; }
+  .steps li { flex: 1; height: 6px; border-radius: 3px; background: var(--line); }
+  .steps li.done { background: var(--accent); }
+  .steps li.fail { background: var(--error); }
+  .linkbtn { padding: 0; border: 0; background: none; color: var(--accent); font: 600 1rem var(--body); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Get a call from our AI assistant</h1>
+  <p class="lede">Enter your mobile number and the assistant will call you within moments to talk about your survey answers.</p>
+
+  <p class="banner" id="banner" hidden></p>
+
+  <form id="form" novalidate>
+    <div class="field">
+      <label for="firstName">First name <span style="font-weight:400">(optional)</span></label>
+      <input type="text" id="firstName" name="firstName" autocomplete="given-name" maxlength="40">
+    </div>
+    <div class="field">
+      <label for="phone">Mobile number</label>
+      <input type="tel" id="phone" name="phone" autocomplete="tel" inputmode="tel" placeholder="(415) 555-0123" aria-describedby="phoneHint">
+      <p class="hint" id="phoneHint">US or Canadian numbers only.</p>
+    </div>
+
+    <div class="consent">
+      <input type="checkbox" id="consent" name="consent">
+      <label for="consent" id="consentText">Loading…</label>
+    </div>
+
+    <p class="notice">The assistant is an AI. The call may be recorded.</p>
+
+    <p class="error" id="error" role="alert"></p>
+    <button class="go" id="submit" type="submit">Call me now</button>
+  </form>
+
+  <section class="status" id="status" hidden aria-live="polite">
+    <ol class="steps" id="steps" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
+    <h2 id="statusTitle"></h2>
+    <p id="statusBody"></p>
+    <p style="margin-top:0.9rem"><button type="button" class="linkbtn" id="again" hidden>Request another call</button></p>
+  </section>
+</main>
+
+<script>
+  const form = document.getElementById('form');
+  const submit = document.getElementById('submit');
+  const errorEl = document.getElementById('error');
+  const statusBox = document.getElementById('status');
+  const steps = [...document.querySelectorAll('#steps li')];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let config = null;
+
+  // How far along the call is, for the progress bar: dialing, ringing, in call, done.
+  const ORDER = { requested: 0, dialing: 1, ringing: 2, in_call: 3, completed: 4, failed: -1 };
+
+  async function init() {
+    config = await (await fetch('/api/callback/config')).json();
+    // The consent wording comes from the server, so the page and the saved record always agree.
+    document.getElementById('consentText').textContent = config.consentText;
+    if (config.mode !== 'live') {
+      const b = document.getElementById('banner');
+      b.textContent = config.mode === 'fake'
+        ? 'Prototype, fake mode: no real call will be made. The consent wording is a draft for legal review.'
+        : 'Prototype, test mode: only approved test numbers can be called. The consent wording is a draft for legal review.';
+      b.hidden = false;
+    }
+  }
+
+  function showStatus(s) {
+    statusBox.hidden = false;
+    const n = ORDER[s.status] ?? 0;
+    steps.forEach((li, i) => {
+      li.className = s.status === 'failed' ? 'fail' : i < n ? 'done' : '';
+    });
+    document.getElementById('statusTitle').textContent =
+      s.status === 'completed' ? 'Call finished' : s.status === 'failed' ? 'We could not reach you' : 'Your call is on its way';
+    document.getElementById('statusBody').textContent = s.message || '';
+    document.getElementById('again').hidden = !['completed', 'failed'].includes(s.status);
+  }
+
+  async function follow(id) {
+    for (let i = 0; i < 90; i++) {                      // about three minutes
+      try {
+        const s = await (await fetch('/api/callback/' + encodeURIComponent(id))).json();
+        showStatus(s);
+        if (['completed', 'failed'].includes(s.status)) return;
+      } catch { /* keep trying */ }
+      await sleep(2000);
+    }
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errorEl.textContent = '';
+    if (!document.getElementById('consent').checked) {
+      errorEl.textContent = 'Please tick the box to agree to the call.';
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const res = await fetch('/api/callback', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          phone: document.getElementById('phone').value,
+          firstName: document.getElementById('firstName').value,
+          consent: true,                                   // sent only because the box is ticked
+          consentVersion: config.consentVersion,           // the wording version the person saw
+        }),
+      });
+      const data = await res.json();
+      if (res.status === 409 && data.id) {                 // a request for this number is already running
+        errorEl.textContent = data.message;
+        follow(data.id);
+      } else if (!res.ok) {
+        errorEl.textContent = data.message || 'Something went wrong. Please try again.';
+      } else {
+        showStatus(data);
+        follow(data.id);
+      }
+    } catch {
+      errorEl.textContent = 'We could not reach the server. Please try again.';
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  document.getElementById('again').addEventListener('click', () => {
+    statusBox.hidden = true;
+    form.hidden = false;
+    errorEl.textContent = '';
+  });
+
+  init();
+</script>
+</body>
+</html>
