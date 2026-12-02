@@ -64,8 +64,14 @@
     </div>
     <div class="field">
       <label for="phone">Mobile number</label>
-      <input type="tel" id="phone" name="phone" autocomplete="tel" inputmode="tel" placeholder="(415) 555-0123" aria-describedby="phoneHint">
-      <p class="hint" id="phoneHint">US or Canadian numbers only.</p>
+      <div style="display:flex; gap:0.5rem;">
+        <select id="countryCode" name="countryCode" style="flex:none; width:auto; padding:0.7rem 0.5rem; font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:6px;">
+          <option value="+1" selected>+1 (US/Canada)</option>
+          <option value="+91">+91 (India)</option>
+        </select>
+        <input type="tel" id="phone" name="phone" autocomplete="tel" inputmode="tel" placeholder="(415) 555-0123" aria-describedby="phoneHint" style="flex:1;">
+      </div>
+      <p class="hint" id="phoneHint">US, Canadian, or Indian mobile numbers.</p>
     </div>
 
     <div class="consent">
@@ -99,10 +105,19 @@
   // How far along the call is, for the progress bar: dialing, ringing, in call, done.
   const ORDER = { requested: 0, dialing: 1, ringing: 2, in_call: 3, completed: 4, failed: -1 };
 
+  const countryCode = document.getElementById('countryCode');
+  const phoneInput = document.getElementById('phone');
+  countryCode.addEventListener('change', () => {
+    phoneInput.placeholder = countryCode.value === '+91' ? '98765 43210' : '(415) 555-0123';
+  });
+
   async function init() {
     config = await (await fetch('/api/callback/config')).json();
     // The consent wording comes from the server, so the page and the saved record always agree.
     document.getElementById('consentText').textContent = config.consentText;
+    if (config.mode === 'fake' || config.mode === 'test') {
+      document.getElementById('consent').checked = true;   // speeds up manual testing only; server still verifies consent + version
+    }
     if (config.mode !== 'live') {
       const b = document.getElementById('banner');
       b.textContent = config.mode === 'fake'
@@ -148,7 +163,7 @@
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          phone: document.getElementById('phone').value,
+          phone: countryCode.value + phoneInput.value.replace(/\D/g, ''),
           firstName: document.getElementById('firstName').value,
           consent: true,                                   // sent only because the box is ticked
           consentVersion: config.consentVersion,           // the wording version the person saw

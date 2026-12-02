@@ -133,7 +133,7 @@ app.get('/api/conversations/:id/audio', async (req, res) => {
 });
 
 // "Call me now" prototype (see routes/callback.js). JSON parsing applies only to this path.
-app.use('/api/callback', express.json({ limit: '10kb' }), createCallbackRouter({ dataDir: DATA_DIR, campaign }));
+app.use('/api/callback', express.json({ limit: '1mb' }), createCallbackRouter({ dataDir: DATA_DIR, campaign }));
 
 app.use(express.static(path.join(__dirname, 'public')));
 

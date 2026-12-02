@@ -10,9 +10,14 @@
 
 require('dotenv/config');
 const express = require('express');
-const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createCallbackRouter } = require('./routes/callback.js');
+const { createAdminRouter } = require('./routes/admin.js');
+const { createStorage, conversationKey, audioKey } = require('./lib/storage/index.js');
+const { createStore } = require('./lib/store.js');
+const { createElevenLabsPuller } = require('./lib/elevenlabs-pull.js');
+const { createLiveStatusPoller } = require('./lib/live-status-poller.js');
+const { createTwilioClient } = require('./lib/twilio.js');
 const { ElevenLabsClient } = require('@elevenlabs/elevenlabs-js');
 
 // __dirname is a built-in in CommonJS, unlike in ES Modules.
@@ -29,16 +34,26 @@ const ID_RE = /^[A-Za-z0-9_-]{6,100}$/;
 // The SDK is only used here to verify webhook signatures, which makes no network call.
 // It insists on a key at startup, so a placeholder keeps the server runnable without one.
 const elevenlabs = new ElevenLabsClient({ apiKey: API_KEY || 'not-set' });
+const storage = createStorage({ dataDir: DATA_DIR });
+// One shared store for "call me now" requests, so the callback flow and the admin API
+// never read through two separate in-memory caches of the same callbacks.json file.
+const callbackStore = createStore(path.join(DATA_DIR, 'callbacks.json'));
+const elevenlabsPuller = createElevenLabsPuller({ apiKey: API_KEY });
+const TWILIO_ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID;
+const TWILIO_AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN;
+const twilio = (TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN)
+  ? createTwilioClient({ accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN })
+  : null;
+const liveStatusPoller = createLiveStatusPoller({ store: callbackStore, twilio });
 const app = express();
 
 // ---------- helpers ----------
 
-const convDir = (id) => path.join(DATA_DIR, id);
-const exists = (p) => fs.access(p).then(() => true, () => false);
-
 async function readLocalConversation(id) {
+  const raw = await storage.getObject(conversationKey(id));
+  if (!raw) return null;
   try {
-    const event = JSON.parse(await fs.readFile(path.join(convDir(id), 'conversation.json'), 'utf8'));
+    const event = JSON.parse(raw.toString('utf8'));
     return event.data || null;
   } catch {
     return null;
@@ -47,24 +62,14 @@ async function readLocalConversation(id) {
 
 // Pull a finished conversation from ElevenLabs (used when the webhook has not arrived).
 async function pullRemoteConversation(id) {
-  if (!API_KEY) return null;
-  const r = await fetch(`${API}/v1/convai/conversations/${encodeURIComponent(id)}`, {
-    headers: { 'xi-api-key': API_KEY },
-  });
-  if (!r.ok) return null;
-  const conv = await r.json();
-  return conv.status === 'done' ? conv : null; // still processing otherwise
+  return elevenlabsPuller.pullConversation(id);
 }
 
-// Download the recording from ElevenLabs into the local cache, then serve it from disk.
+// Download the recording from ElevenLabs into storage, then serve it from there.
 async function pullRemoteAudio(id) {
-  if (!API_KEY) return false;
-  const r = await fetch(`${API}/v1/convai/conversations/${encodeURIComponent(id)}/audio`, {
-    headers: { 'xi-api-key': API_KEY },
-  });
-  if (!r.ok) return false;
-  await fs.mkdir(convDir(id), { recursive: true });
-  await fs.writeFile(path.join(convDir(id), 'audio.mp3'), Buffer.from(await r.arrayBuffer()));
+  const buf = await elevenlabsPuller.pullAudio(id);
+  if (!buf) return false;
+  await storage.putObject(audioKey(id), buf);
   return true;
 }
 
@@ -72,14 +77,13 @@ async function handleWebhookEvent(event) {
   const data = event.data || {};
   const id = data.conversation_id;
   if (!ID_RE.test(id || '')) return;
-  await fs.mkdir(convDir(id), { recursive: true });
 
   if (event.type === 'post_call_transcription') {
-    await fs.writeFile(path.join(convDir(id), 'conversation.json'), JSON.stringify(event, null, 2));
+    await storage.putObject(conversationKey(id), Buffer.from(JSON.stringify(event, null, 2)));
     console.log(`[webhook] transcript saved for ${id}`);
   } else if (event.type === 'post_call_audio') {
     // Audio webhooks carry only the audio, as base64 MP3. Match it to the transcript by conversation ID.
-    await fs.writeFile(path.join(convDir(id), 'audio.mp3'), Buffer.from(data.full_audio, 'base64'));
+    await storage.putObject(audioKey(id), Buffer.from(data.full_audio, 'base64'));
     console.log(`[webhook] audio saved for ${id}`);
   } else {
     console.log(`[webhook] ignored event type ${event.type}`);
@@ -98,6 +102,16 @@ function sessionLimiter(req, res, next) {
   hits.set(req.ip, recent);
   next();
 }
+
+// ---------- CORS for the admin client (Next.js app on a different origin) ----------
+// Only the read-only admin/conversation routes need this; the webhook and the callback
+// prototype are never called from a browser on another origin.
+const ADMIN_CLIENT_ORIGIN = process.env.ADMIN_CLIENT_ORIGIN || 'http://localhost:3001';
+app.use(['/api/admin', '/api/conversations'], (_req, res, next) => {
+  res.set('Access-Control-Allow-Origin', ADMIN_CLIENT_ORIGIN);
+  res.set('Access-Control-Expose-Headers', 'X-Total-Count');
+  next();
+});
 
 // ---------- webhook (must see the RAW body, so it is registered before any JSON parser) ----------
 
@@ -159,7 +173,7 @@ app.get('/api/conversations/:id', async (req, res) => {
   }
   if (!conv) return res.json({ ready: false });
 
-  const localAudio = await exists(path.join(convDir(id), 'audio.mp3'));
+  const localAudio = await storage.exists(audioKey(id));
   res.json({
     ready: true,
     source,
@@ -180,20 +194,40 @@ app.get('/api/conversations/:id', async (req, res) => {
 app.get('/api/conversations/:id/audio', async (req, res) => {
   const { id } = req.params;
   if (!ID_RE.test(id)) return res.status(400).end();
-  const file = path.join(convDir(id), 'audio.mp3');
-  if (!(await exists(file))) await pullRemoteAudio(id);
-  if (!(await exists(file))) return res.status(404).json({ error: 'recording not available yet' });
-  res.type('audio/mpeg').sendFile(file); // sendFile supports seeking
+  const key = audioKey(id);
+  if (!(await storage.exists(key))) await pullRemoteAudio(id);
+  if (!(await storage.exists(key))) return res.status(404).json({ error: 'recording not available yet' });
+
+  res.type('audio/mpeg');
+  const localPath = storage.getLocalPath(key);
+  if (localPath) return res.sendFile(localPath); // local disk: sendFile supports seeking
+  storage.getReadStream(key).pipe(res); // bucket drivers: stream it through
 });
 
 // "Call me now" prototype (see routes/callback.js). JSON parsing applies only to this path.
-app.use('/api/callback', express.json({ limit: '10kb' }), createCallbackRouter({ dataDir: DATA_DIR, campaign }));
+app.use(
+  '/api/callback',
+  express.json({ limit: '1mb' }),
+  createCallbackRouter({ dataDir: DATA_DIR, campaign, store: callbackStore }),
+);
+
+// Internal admin API for the "Completed Calls" / "Active Calls" page (see routes/admin.js).
+app.use('/api/admin', createAdminRouter({ store: callbackStore, storage, elevenlabsPuller, twilio }));
 
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Keeps "requested"/"dialing"/"ringing"/"in_call" moving and resolves each call to its real
+// outcome, using Twilio as the source of truth (see lib/live-status-poller.js for why).
+const LIVE_STATUS_POLL_INTERVAL_SECS = Number(process.env.LIVE_STATUS_POLL_INTERVAL_SECS) || 3;
+setInterval(() => {
+  liveStatusPoller.pollOnce().catch((err) => console.error('[live-status] poll error:', err.message));
+}, LIVE_STATUS_POLL_INTERVAL_SECS * 1000);
+
 app.listen(PORT, () => {
   console.log(`Demo running at http://localhost:${PORT}`);
+  console.log(`  storage driver: ${storage.kind}`);
   if (!AGENT_ID) console.warn('  ! ELEVENLABS_AGENT_ID is not set');
   if (!WEBHOOK_SECRET) console.warn('  ! ELEVENLABS_WEBHOOK_SECRET is not set: webhooks will be rejected');
-  if (!API_KEY) console.warn('  ! ELEVENLABS_API_KEY is not set: no token flow and no pull fallback');
+  if (!API_KEY) console.warn('  ! ELEVENLABS_API_KEY is not set: no token flow, no transcript/audio pull fallback');
+  if (!twilio) console.warn('  ! TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN are not set: the admin "End Call" button and live call status updates will not work');
 });

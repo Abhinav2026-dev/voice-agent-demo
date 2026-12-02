@@ -13,6 +13,7 @@ const express = require('express');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const util = require('node:util');
 const { ElevenLabsClient } = require('@elevenlabs/elevenlabs-js');
 const { createStore } = require('../lib/store.js');
 const { parsePhone, maskPhone } = require('../lib/phone.js');
@@ -29,8 +30,18 @@ const STATUS_TEXT = {
   failed: 'We could not reach you.',
 };
 
-function createCallbackRouter({ dataDir, campaign }) {
+// Only these are implemented. Anything else (including "live") used to fall through to a
+// real, unrestricted dial — add "live" here only once legal has signed off on the consent wording.
+const SUPPORTED_MODES = new Set(['fake', 'test']);
+
+function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
   const MODE = process.env.CALLBACK_MODE || 'fake';
+  if (!SUPPORTED_MODES.has(MODE)) {
+    throw new Error(
+      `CALLBACK_MODE="${MODE}" is not supported (only "fake" or "test" are). Refusing to start: ` +
+        'an unrecognized mode would otherwise fall through to a real, unrestricted dial.',
+    );
+  }
   const ALLOWLIST = new Set((process.env.TEST_ALLOWLIST || '').split(',').map((s) => s.trim()).filter(Boolean));
   const ALLOWED_PREFIXES = (process.env.ALLOWED_COUNTRY_CODES || '+1').split(',').map((s) => s.trim());
   const COOLDOWN_MIN = Number(process.env.PHONE_COOLDOWN_MINUTES ?? 5);
@@ -54,9 +65,36 @@ function createCallbackRouter({ dataDir, campaign }) {
     `${campaign.client_name}, using an AI-generated voice, at the number provided. ` +
     `Consent is not a condition of any purchase.`;
 
-  const store = createStore(path.join(dataDir, 'callbacks.json'));
+  // Shared with the admin API when provided, so both read the same in-memory cache of callbacks.json.
+  const store = injectedStore || createStore(path.join(dataDir, 'callbacks.json'));
   const suppressionFile = path.join(dataDir, 'suppression.txt');
+  const externalLogFile = path.join(dataDir, 'external-requests.jsonl');
   const router = express.Router();
+
+  // Every POST body, verbatim, one JSON object per line. console.log truncates nested
+  // objects/arrays by default, so this is the only place to see a full Typeform payload.
+  async function logExternalRequest(req) {
+    const line = JSON.stringify({ at: new Date().toISOString(), ip: req.ip, body: req.body }) + '\n';
+    try {
+      await fs.appendFile(externalLogFile, line);
+    } catch (err) {
+      console.error('[callback] failed to write external-requests.jsonl:', err.message);
+    }
+  }
+
+  // Typeform's webhook body nests everything under form_response.answers[], keyed by field
+  // ref rather than a plain "phone"/"firstName". Pull out just what this route needs.
+  function extractTypeform(body) {
+    const fr = body?.form_response;
+    if (!fr || !Array.isArray(fr.answers)) return null;
+    const fieldsByRef = Object.fromEntries((fr.definition?.fields || []).map((f) => [f.ref, f]));
+    let phone, firstName;
+    for (const a of fr.answers) {
+      if (a.type === 'phone_number' && a.phone_number) phone = a.phone_number;
+      if (a.type === 'text' && /first name/i.test(fieldsByRef[a.field?.ref]?.title || '')) firstName = a.text;
+    }
+    return { phone, firstName, formId: fr.form_id, responseToken: fr.token };
+  }
 
   async function isSuppressed(e164) {
     try {
@@ -134,14 +172,28 @@ function createCallbackRouter({ dataDir, campaign }) {
   });
 
   router.post('/', async (req, res) => {
-    const { phone, firstName, consent, consentVersion } = req.body || {};
+    await logExternalRequest(req);               // full raw body, every field, to data/external-requests.jsonl
 
-    if (consent !== true || consentVersion !== CONSENT_VERSION) {
+    const typeform = extractTypeform(req.body);
+    // The browser checkbox flow sends plain {phone, firstName, consent, consentVersion} at the
+    // top level; Typeform's webhook sends neither of those, so there's never a clash between them.
+    const { phone, firstName, consent, consentVersion } = typeform || req.body || {};
+    const consentSource = typeform ? 'typeform' : req.body?.consentSource;
+
+    // Phone is masked in the console even though it isn't yet validated/E.164 — never log raw numbers.
+    // depth: null stops nested objects/arrays (e.g. Typeform's answers[]) from being printed as "[Object]".
+    console.log('[callback] incoming request:', util.inspect({ ...req.body, phone: maskPhone(phone) }, { depth: null }));
+
+    // Browser checkbox flow still verifies consent + version. A request that omits them is
+    // trusted as already-consented (e.g. captured on Typeform) — there's no auth on that path yet,
+    // TODO: add CALLBACK_TRUSTED_KEY check before this is exposed beyond our own backend.
+    const hasConsentFields = consent !== undefined || consentVersion !== undefined;
+    if (hasConsentFields && (consent !== true || consentVersion !== CONSENT_VERSION)) {
       return res.status(400).json({ error: 'consent_required', message: 'Please tick the box to agree to the call.' });
     }
     const parsed = parsePhone(phone, ALLOWED_PREFIXES);
     if (!parsed.ok) {
-      return res.status(400).json({ error: 'invalid_number', message: 'Please enter a valid US or Canadian mobile number.' });
+      return res.status(400).json({ error: 'invalid_number', message: 'Please enter a valid US, Canadian, or Indian mobile number.' });
     }
     const e164 = parsed.e164;
     const allowlisted = ALLOWLIST.has(e164);
@@ -182,7 +234,13 @@ function createCallbackRouter({ dataDir, campaign }) {
       status: 'requested',
       history: [{ status: 'requested', at: new Date(now).toISOString() }],
       // The evidence that the person agreed: what they saw, which version, when, and from where.
-      consent: { given: true, version: CONSENT_VERSION, text: CONSENT_TEXT, at: new Date(now).toISOString() },
+      consent: hasConsentFields
+        ? { given: true, version: CONSENT_VERSION, text: CONSENT_TEXT, at: new Date(now).toISOString() }
+        : {
+            given: true, source: consentSource || 'external', note: 'Asserted by caller, not reverified here.',
+            ...(typeform && { formId: typeform.formId, responseToken: typeform.responseToken }),
+            at: new Date(now).toISOString(),
+          },
       ip: req.ip,
       userAgent: String(req.get('user-agent') || '').slice(0, 200),
       conversationId: null,
