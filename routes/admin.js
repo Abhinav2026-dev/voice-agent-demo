@@ -30,12 +30,22 @@ function createAdminRouter({ store, storage, elevenlabsPuller, twilio }) {
     const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(req.query.limit) || DEFAULT_PAGE_SIZE));
     const offset = Math.max(0, Number(req.query.offset) || 0);
     try {
-      const { rows, total } = await calls.list({ status, limit, offset });
+      const { rows, total } = await calls.list({ status, q: req.query.q, limit, offset });
       res.set('X-Total-Count', String(total));
       res.json(rows);
     } catch (err) {
       console.error('[admin] list calls failed:', err.message);
       res.status(500).json({ error: 'list_failed', message: 'Could not load calls.' });
+    }
+  });
+
+  // Registered before /calls/:id so "export" is never read as a call id.
+  router.get('/calls/export', async (req, res) => {
+    try {
+      res.json(await calls.exportRows({ status: req.query.status, q: req.query.q }));
+    } catch (err) {
+      console.error('[admin] export calls failed:', err.message);
+      res.status(500).json({ error: 'export_failed', message: 'Could not export calls.' });
     }
   });
 

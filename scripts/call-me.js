@@ -16,11 +16,13 @@ const client = new ElevenLabsClient({ apiKey: ELEVENLABS_API_KEY, ...(ELEVENLABS
 
 // Sample values for every variable the prompt uses. Replace with your own, or set CALL_VARS in .env as JSON.
 const sampleVars = {
-  client_name: 'BrightPath Data', campaign_name: 'Data health survey', first_name: 'John',
-  job_title: 'Marketing Operations Manager', company: 'Acme', crm: 'Salesforce',
-  pain_phrase: 'bounce rates are a pain point', next_step_phrase: 'you would like to talk to a specialist',
-  timeline_phrase: 'you are looking at next quarter', extra_focus: 'none', lead_tier: 'warm',
-  opening_question: 'What does that look like for you day to day?',
+  client_name: 'BrightPath Data', campaign_name: 'AI and Data Readiness',
+  first_name: 'Alex', last_name: 'Morgan', company: 'Acme Corp',
+  survey_context: [
+    '- Is Data Quality holding back any of your Data Initiatives?: Yes, and it has delayed several projects.',
+    '- What is your timeline for executing on this AI Strategy?: Within 6 months',
+    '- How do you plan to measure ROI as you deliver on your AI Strategy?: Cost Savings',
+  ].join('\n'),
 };
 
 function fail(message) { console.error(message); process.exit(1); }

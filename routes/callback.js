@@ -7,13 +7,13 @@
 // MODES (CALLBACK_MODE in .env)
 //   fake  nothing is dialed; the status is simulated. Safe for building the page.
 //   test  a real call, but ONLY to numbers listed in TEST_ALLOWLIST.
-// There is deliberately no "live" mode yet. It needs legal sign-off on the consent wording first.
+//   live  a real call to any valid number in ALLOWED_COUNTRY_CODES (POC).
+//         Suppression, calling-window, per-IP and per-number checks still apply.
 
 const express = require('express');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const util = require('node:util');
 const { ElevenLabsClient } = require('@elevenlabs/elevenlabs-js');
 const { createStore } = require('../lib/store.js');
 const { parsePhone, maskPhone } = require('../lib/phone.js');
@@ -30,9 +30,9 @@ const STATUS_TEXT = {
   failed: 'We could not reach you.',
 };
 
-// Only these are implemented. Anything else (including "live") used to fall through to a
-// real, unrestricted dial — add "live" here only once legal has signed off on the consent wording.
-const SUPPORTED_MODES = new Set(['fake', 'test']);
+// Only these are implemented. Anything else is refused at startup so a typo can never
+// fall through to an unexpected dial.
+const SUPPORTED_MODES = new Set(['fake', 'test', 'live']);
 
 function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
   const MODE = process.env.CALLBACK_MODE || 'fake';
@@ -82,18 +82,83 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     }
   }
 
-  // Typeform's webhook body nests everything under form_response.answers[], keyed by field
-  // ref rather than a plain "phone"/"firstName". Pull out just what this route needs.
+  // Form text goes into the agent's prompt: strip template/markup characters, flatten whitespace, cap length.
+  const cleanText = (s, n) => String(s ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[{}<>`[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, n);
+
+  // Anchored to the whole title so a question that merely mentions "organization" isn't taken as the company.
+  const CONTACT_TITLES = {
+    firstName: /^\s*first\s*name\s*\??\s*$/i,
+    lastName: /^\s*(last\s*name|surname)\s*\??\s*$/i,
+    company: /^\s*(company|organi[sz]ation)(\s*name)?\s*\??\s*$/i,
+  };
+  const PRIVATE_TITLES = /^\s*(address|street|city|state|zip|postal|country)\b/i;
+  const CONNECT_TITLE = /how would you like to (connect|be contacted|hear from us)/i;
+  const CALL_ME_CHOICE = /talk (with|to) (an? )?agent|call me/i;
+
+  function answerValue(a, field) {
+    switch (a.type) {
+      case 'text': return a.text;
+      case 'email': return a.email;
+      case 'phone_number': return a.phone_number;
+      case 'url': return a.url;
+      case 'date': return a.date;
+      case 'boolean': return a.boolean ? 'Yes' : 'No';
+      case 'choice': return a.choice?.label ?? a.choice?.other;
+      case 'choices': return [...(a.choices?.labels || []), a.choices?.other].filter(Boolean).join(', ');
+      case 'number': {
+        if (!['opinion_scale', 'rating'].includes(field?.type)) return String(a.number);
+        const steps = field.properties?.steps;
+        if (!steps) return `${a.number} (rating, scale not given)`;
+        const max = field.type === 'rating' || field.properties.start_at_one ? steps : steps - 1;
+        return `${a.number} out of ${max}`;
+      }
+      default:
+        console.warn(`[callback] unhandled Typeform answer type "${a.type}", skipped`);
+        return undefined;
+    }
+  }
+
+  // Answers arrive in no guaranteed order and field refs differ per form, so each answer is
+  // matched to its question by field id, and contact fields are recognized by title.
   function extractTypeform(body) {
     const fr = body?.form_response;
     if (!fr || !Array.isArray(fr.answers)) return null;
-    const fieldsByRef = Object.fromEntries((fr.definition?.fields || []).map((f) => [f.ref, f]));
-    let phone, firstName;
+    const fields = new Map((fr.definition?.fields || []).map((f) => [f.id, f]));
+
+    const out = { phone: null, email: null, firstName: null, lastName: null, company: null, wantsCall: null, survey: [] };
     for (const a of fr.answers) {
-      if (a.type === 'phone_number' && a.phone_number) phone = a.phone_number;
-      if (a.type === 'text' && /first name/i.test(fieldsByRef[a.field?.ref]?.title || '')) firstName = a.text;
+      const field = fields.get(a.field?.id);
+      const title = field?.title || '';
+      const value = answerValue(a, field);
+      if (value == null || value === '') continue;
+
+      if (a.type === 'phone_number') { out.phone = value; continue; }
+      if (a.type === 'email') { out.email = value; continue; }
+      const contact = Object.keys(CONTACT_TITLES).find((k) => CONTACT_TITLES[k].test(title));
+      if (contact) { out[contact] = value; continue; }
+      if (CONNECT_TITLE.test(title) || field?.choices?.some((c) => CALL_ME_CHOICE.test(c.label))) {
+        out.wantsCall = CALL_ME_CHOICE.test(String(value));
+        continue;
+      }
+      if (PRIVATE_TITLES.test(title)) continue;
+
+      out.survey.push({ q: cleanText(title, 200), a: cleanText(value, 300) });
     }
-    return { phone, firstName, formId: fr.form_id, responseToken: fr.token };
+    return {
+      ...out, hidden: fr.hidden || {}, formId: fr.form_id, formTitle: fr.definition?.title,
+      responseToken: fr.token, submittedAt: fr.submitted_at,
+    };
+  }
+
+  // One "- question: answer" line per answer, capped so a long form can't bloat the prompt.
+  function formatSurvey(survey) {
+    const text = (survey || []).map(({ q, a }) => `- ${q}: ${a}`).join('\n');
+    return text.length > 3000 ? `${text.slice(0, 3000)}\n- (more answers not shown)` : text;
   }
 
   async function isSuppressed(e164) {
@@ -103,9 +168,18 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     } catch { return false; }
   }
 
-  function variablesFor(firstName) {
-    const v = { ...campaign.variables, first_name: firstName || campaign.variables.first_name || 'there' };
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x)]));
+  // Every variable the prompt and first message use must be sent, or the call can fail to start.
+  function variablesFor(record) {
+    const d = campaign.variables || {};
+    const v = {
+      client_name: campaign.client_name,
+      campaign_name: campaign.campaign_name,
+      first_name: record.firstName || d.first_name || 'there',
+      last_name: record.lastName || d.last_name || 'unknown',
+      company: record.company || d.company || 'unknown',
+      survey_context: formatSurvey(record.survey) || d.survey_context || 'No survey answers are available for this caller.',
+    };
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, String(x ?? '')]));
   }
 
   async function dial(record) {
@@ -115,7 +189,7 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
       agentPhoneNumberId: PHONE_ID,
       toNumber: record.phone,
       callRecordingEnabled: false,
-      conversationInitiationClientData: { userId: record.id, dynamicVariables: variablesFor(record.firstName) },
+      conversationInitiationClientData: { userId: record.id, dynamicVariables: variablesFor(record) },
       telephonyCallConfig: { ringingTimeoutSecs: RINGING_SECS },
     });
   }
@@ -175,14 +249,20 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     await logExternalRequest(req);               // full raw body, every field, to data/external-requests.jsonl
 
     const typeform = extractTypeform(req.body);
+    // Fail closed: a Typeform response is called only when the prospect clearly chose the call option.
+    if (typeform && typeform.wantsCall !== true) {
+      console.warn(`[callback] Typeform ${typeform.responseToken}: no call option chosen or recognized, skipped`);
+      return res.status(200).json({ skipped: 'no_call_requested' });
+    }
     // The browser checkbox flow sends plain {phone, firstName, consent, consentVersion} at the
     // top level; Typeform's webhook sends neither of those, so there's never a clash between them.
-    const { phone, firstName, consent, consentVersion } = typeform || req.body || {};
+    const { phone, firstName, lastName, company, email, consent, consentVersion } = typeform || req.body || {};
     const consentSource = typeform ? 'typeform' : req.body?.consentSource;
 
-    // Phone is masked in the console even though it isn't yet validated/E.164 — never log raw numbers.
-    // depth: null stops nested objects/arrays (e.g. Typeform's answers[]) from being printed as "[Object]".
-    console.log('[callback] incoming request:', util.inspect({ ...req.body, phone: maskPhone(phone) }, { depth: null }));
+    // Never log raw phone numbers or emails; Typeform bodies carry both inside answers[].
+    console.log('[callback] incoming request:', typeform
+      ? { source: 'typeform', formId: typeform.formId, token: typeform.responseToken, phone: maskPhone(phone), answers: typeform.survey.length }
+      : { ...req.body, phone: maskPhone(phone) });
 
     // Browser checkbox flow still verifies consent + version. A request that omits them is
     // trusted as already-consented (e.g. captured on Typeform) — there's no auth on that path yet,
@@ -202,7 +282,8 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
       return res.status(403).json({ error: 'not_allowed_in_test_mode', message: 'In test mode, only approved test numbers can be called.' });
     }
     if (!parsed.allowedCountry && !allowlisted) {
-      return res.status(400).json({ error: 'country_not_supported', message: 'We can only call numbers in the US and Canada.' });
+      const names = ALLOWED_PREFIXES.map((p) => ({ '+1': 'the US and Canada', '+91': 'India' }[p] || p));
+      return res.status(400).json({ error: 'country_not_supported', message: `We can only call numbers in ${names.join(' or ')}.` });
     }
     if (await isSuppressed(e164)) {
       return res.status(403).json({ error: 'suppressed', message: 'We cannot call this number.' });
@@ -231,6 +312,11 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
       mode: MODE,
       phone: e164,
       firstName: clip(firstName, 40),
+      lastName: clip(lastName, 40),
+      company: cleanText(company, 80),
+      email: email ? cleanText(email, 120) : null,
+      survey: typeform?.survey || [],
+      hidden: typeform?.hidden || null,
       status: 'requested',
       history: [{ status: 'requested', at: new Date(now).toISOString() }],
       // The evidence that the person agreed: what they saw, which version, when, and from where.

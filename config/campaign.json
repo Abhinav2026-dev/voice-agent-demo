@@ -1,18 +1,12 @@
 {
   "client_name": "BrightPath Data",
-  "campaign_name": "Data health survey",
+  "campaign_name": "AI and Data Readiness",
   "variables": {
     "client_name": "BrightPath Data",
-    "campaign_name": "Data health survey",
+    "campaign_name": "AI and Data Readiness",
     "first_name": "there",
-    "job_title": "unknown",
+    "last_name": "unknown",
     "company": "unknown",
-    "crm": "unknown",
-    "pain_phrase": "unknown",
-    "next_step_phrase": "unknown",
-    "timeline_phrase": "unknown",
-    "extra_focus": "none",
-    "lead_tier": "warm",
-    "opening_question": "What does that look like for you day to day?"
+    "survey_context": "No survey answers are available for this caller."
   }
 }
