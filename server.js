@@ -64,9 +64,11 @@ const liveTranscripts = createLiveTranscripts({
   languageCode: process.env.LIVE_TRANSCRIPTION_LANGUAGE || 'en-US',
   engine: process.env.LIVE_TRANSCRIPTION_ENGINE || undefined,
   speechModel: process.env.LIVE_TRANSCRIPTION_SPEECH_MODEL || undefined,
-  // Word-by-word updates send ~10 requests/second per call, which a free ngrok tunnel cuts off
-  // after ~100 requests (about 10 seconds). Off by default: one request per finished line.
-  partialResults: /^(1|true|yes|on)$/i.test(String(process.env.LIVE_TRANSCRIPTION_PARTIAL_RESULTS || '')),
+  // Word by word (default): Twilio sends ~10 requests/second per call while someone talks, which
+  // needs a public server without request limits (e.g. on GCP). LIVE_TRANSCRIPTION_PARTIAL_RESULTS=false
+  // sends one message per finished line instead: use it behind a free ngrok tunnel, which rejects
+  // the word-by-word requests after ~100 (about 10 seconds into a call).
+  partialResults: !/^(0|false|no|off)$/i.test(String(process.env.LIVE_TRANSCRIPTION_PARTIAL_RESULTS || '').trim()),
 });
 const liveStatusPoller = createLiveStatusPoller({ store: callbackStore, twilio, liveTranscripts });
 const app = express();
