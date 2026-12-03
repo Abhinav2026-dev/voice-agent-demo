@@ -86,6 +86,10 @@ To turn it on:
 3. Restart. The startup log shows where Twilio will post. Open a call in the admin client while it is in progress.
 
 Notes:
+- By default each line appears when the speaker finishes it. `LIVE_TRANSCRIPTION_PARTIAL_RESULTS=true` shows
+  words as they are spoken, but Twilio then sends about 10 requests per second per call. A free ngrok tunnel
+  rejects them after roughly 100 requests (about 10 seconds into the call) and the transcript stops; only turn it
+  on when the server has a public address without such limits.
 - Twilio bills real-time transcription per minute, on top of the call.
 - Transcription starts on the first status check after pickup, so the first second or two of the agent's
   greeting can be missed. Lower `LIVE_STATUS_POLL_INTERVAL_SECS` to shorten that.

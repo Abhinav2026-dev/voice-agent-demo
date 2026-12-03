@@ -60,6 +60,9 @@ const liveTranscripts = createLiveTranscripts({
   languageCode: process.env.LIVE_TRANSCRIPTION_LANGUAGE || 'en-US',
   engine: process.env.LIVE_TRANSCRIPTION_ENGINE || undefined,
   speechModel: process.env.LIVE_TRANSCRIPTION_SPEECH_MODEL || undefined,
+  // Word-by-word updates send ~10 requests/second per call, which a free ngrok tunnel cuts off
+  // after ~100 requests (about 10 seconds). Off by default: one request per finished line.
+  partialResults: /^(1|true|yes|on)$/i.test(String(process.env.LIVE_TRANSCRIPTION_PARTIAL_RESULTS || '')),
 });
 const liveStatusPoller = createLiveStatusPoller({ store: callbackStore, twilio, liveTranscripts });
 const app = express();
@@ -268,7 +271,9 @@ const server = app.listen(PORT, () => {
   console.log(`Demo running at http://localhost:${PORT}`);
   console.log(`  storage driver: ${storage.kind}`);
   console.log(`  live transcripts: ws://localhost:${PORT}${liveSocket.path}`
-    + (liveTranscripts.enabled ? ` (Twilio posts to ${transcriptionCallbackUrl})` : ' (off: set PUBLIC_BASE_URL and Twilio credentials)'));
+    + (liveTranscripts.enabled
+      ? ` (Twilio posts to ${transcriptionCallbackUrl}; ${liveTranscripts.partialResults ? 'word by word' : 'finished lines only'})`
+      : ' (off: set PUBLIC_BASE_URL and Twilio credentials)'));
   if (!AGENT_ID) console.warn('  ! ELEVENLABS_AGENT_ID is not set');
   if (!WEBHOOK_SECRET) console.warn('  ! ELEVENLABS_WEBHOOK_SECRET is not set: webhooks will be rejected');
   if (!API_KEY) console.warn('  ! ELEVENLABS_API_KEY is not set: no token flow, no transcript/audio pull fallback');
