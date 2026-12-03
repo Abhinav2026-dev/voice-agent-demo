@@ -17,6 +17,8 @@ const { createCallbackRouter } = require('./routes/callback.js');
 const { createAdminRouter } = require('./routes/admin.js');
 const { createStorage, conversationKey, audioKey } = require('./lib/storage/index.js');
 const { createStore } = require('./lib/store.js');
+const { createGcsStore } = require('./lib/store-gcs.js');
+const { hasRealTranscript, setConversationFlags } = require('./lib/call-flags.js');
 const { createElevenLabsPuller } = require('./lib/elevenlabs-pull.js');
 const { createLiveStatusPoller } = require('./lib/live-status-poller.js');
 const { createTwilioClient, isValidTwilioSignature } = require('./lib/twilio.js');
@@ -41,7 +43,9 @@ const elevenlabs = new ElevenLabsClient({ apiKey: API_KEY || 'not-set' });
 const storage = createStorage({ dataDir: DATA_DIR });
 // One shared store for "call me now" requests, so the callback flow and the admin API
 // never read through two separate in-memory caches of the same callbacks.json file.
-const callbackStore = createStore(path.join(DATA_DIR, 'callbacks.json'));
+const callbackStore = storage.kind === 'gcs'
+  ? createGcsStore(storage)
+  : createStore(path.join(DATA_DIR, 'callbacks.json'));
 const elevenlabsPuller = createElevenLabsPuller({ apiKey: API_KEY });
 const TWILIO_ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID;
 const TWILIO_AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN;
@@ -85,11 +89,16 @@ async function pullRemoteConversation(id) {
   return elevenlabsPuller.pullConversation(id);
 }
 
+// A flag that fails to save must not fail the webhook: the admin list falls back to checking storage.
+const markFlags = (id, flags) => setConversationFlags(callbackStore, id, flags)
+  .catch((err) => console.warn(`[flags] could not save for ${id}:`, err.message));
+
 // Download the recording from ElevenLabs into storage, then serve it from there.
 async function pullRemoteAudio(id) {
   const buf = await elevenlabsPuller.pullAudio(id);
   if (!buf) return false;
   await storage.putObject(audioKey(id), buf);
+  await markFlags(id, { hasAudio: true });
   return true;
 }
 
@@ -100,10 +109,12 @@ async function handleWebhookEvent(event) {
 
   if (event.type === 'post_call_transcription') {
     await storage.putObject(conversationKey(id), Buffer.from(JSON.stringify(event, null, 2)));
+    await markFlags(id, { hasTranscript: hasRealTranscript(data) });
     console.log(`[webhook] transcript saved for ${id}`);
   } else if (event.type === 'post_call_audio') {
     // Audio webhooks carry only the audio, as base64 MP3. Match it to the transcript by conversation ID.
     await storage.putObject(audioKey(id), Buffer.from(data.full_audio, 'base64'));
+    await markFlags(id, { hasAudio: true });
     console.log(`[webhook] audio saved for ${id}`);
   } else {
     console.log(`[webhook] ignored event type ${event.type}`);
@@ -274,6 +285,9 @@ const server = app.listen(PORT, () => {
     + (liveTranscripts.enabled
       ? ` (Twilio posts to ${transcriptionCallbackUrl}; ${liveTranscripts.partialResults ? 'word by word' : 'finished lines only'})`
       : ' (off: set PUBLIC_BASE_URL and Twilio credentials)'));
+  callbackStore.all()
+    .then((rows) => console.log(`  callbacks loaded: ${rows.length}`))
+    .catch((err) => console.error('  ! could not load callbacks from storage:', err.message));
   if (!AGENT_ID) console.warn('  ! ELEVENLABS_AGENT_ID is not set');
   if (!WEBHOOK_SECRET) console.warn('  ! ELEVENLABS_WEBHOOK_SECRET is not set: webhooks will be rejected');
   if (!API_KEY) console.warn('  ! ELEVENLABS_API_KEY is not set: no token flow, no transcript/audio pull fallback');
