@@ -70,6 +70,49 @@ consent ticked and wording version matches; valid number; US or Canada only (all
 suppression list (`data/suppression.txt`, one +E.164 number per line); optional calling window (`CALL_HOURS`);
 per-IP limit and a per-number cooldown.
 
+### Live transcript in the admin dashboard (during the call)
+
+While a call is in progress, the admin client's call drawer shows what both sides are saying, word by word.
+
+How it works: the ElevenLabs agent still runs the call. When the status poller sees the prospect answer,
+the server asks Twilio to transcribe that call (Twilio Real-Time Transcription, started by REST with the
+call's `callSid`). Twilio posts each line to `/api/twilio/transcription-events`; the server checks
+Twilio's signature, then pushes the line to the admin client over the WebSocket at `/ws/live-transcripts`.
+After the call, ElevenLabs' own transcript replaces the live one in the drawer.
+
+To turn it on:
+1. Start a tunnel to this server, for example `ngrok http 3000`.
+2. Set `PUBLIC_BASE_URL` in `.env` to the tunnel's https address (no trailing slash). Twilio credentials must be set too.
+3. Restart. The startup log shows where Twilio will post. Open a call in the admin client while it is in progress.
+
+Notes:
+- Two modes, set with `LIVE_TRANSCRIPTION_PARTIAL_RESULTS`. `true` (default) shows words as they are spoken;
+  Twilio then sends about 10 requests per second per call. `false` shows one message per finished line, about
+  10 requests for a one-minute call. Use `false` behind a free ngrok tunnel: it rejects the word-by-word requests
+  after roughly 100 (about 10 seconds into the call) and the transcript stops. The startup log shows the mode.
+- Twilio bills real-time transcription per minute, on top of the call.
+- Transcription starts on the first status check after pickup, so the first second or two of the agent's
+  greeting can be missed. Lower `LIVE_STATUS_POLL_INTERVAL_SECS` to shorten that.
+- Live lines are kept in memory only (15 minutes after the call). A restart mid-call loses earlier lines.
+- The WebSocket only accepts the `ADMIN_CLIENT_ORIGIN` origin. It has no sign-in, like the rest of the admin API.
+
+### Running it on Google Cloud
+
+The server keeps live transcripts, the admin WebSockets and the call records it is working on in memory,
+so it must run as exactly one instance. On Cloud Run:
+- `--max-instances=1 --min-instances=1`. With more than one instance, Twilio's transcript callbacks and the
+  admin browser's WebSocket can reach different instances, and the browser never sees the lines.
+- `--no-cpu-throttling` (CPU always allocated). The Twilio status check that starts transcription after pickup
+  runs on a timer between requests; with CPU only during requests it stalls.
+- `--timeout=3600`. Cloud Run closes WebSockets at the request timeout; the admin client reconnects by itself.
+- Node.js 22 or newer: `@google-cloud/storage` 9 requires it.
+- `STORAGE_DRIVER=gcs` with `GCS_BUCKET` (and optional `GCS_PREFIX`), because the container's disk is temporary.
+- `PUBLIC_BASE_URL` = the service's own https address. `ADMIN_CLIENT_ORIGIN` = the deployed admin client's exact
+  origin (the WebSocket and CORS refuse any other). In the admin client, `NEXT_PUBLIC_API_BASE_URL` = the
+  service's https address; the WebSocket then uses `wss://`.
+
+On a VM (Compute Engine), only the last three points apply.
+
 ### Known gaps (do not skip before any live use)
 - The consent wording is a DRAFT. Legal must write and approve it.
 - There is no "live" mode on purpose.

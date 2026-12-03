@@ -4,6 +4,8 @@
 //  - POST /api/elevenlabs/webhook          -> receives post-call transcript, summary and audio (signed)
 //  - GET  /api/conversations/:id           -> transcript, summary and extracted fields for the page
 //  - GET  /api/conversations/:id/audio     -> the call recording (MP3)
+//  - POST /api/twilio/transcription-events -> Twilio live transcription callbacks (signed)
+//  - WS   /ws/live-transcripts             -> pushes those live transcripts to the admin client
 //
 // Results arrive two ways: the webhook pushes them (preferred), and if ELEVENLABS_API_KEY is set
 // the server can also pull them from the ElevenLabs API, so the demo works without a public URL.
@@ -19,7 +21,9 @@ const { createGcsStore } = require('./lib/store-gcs.js');
 const { hasRealTranscript, setConversationFlags } = require('./lib/call-flags.js');
 const { createElevenLabsPuller } = require('./lib/elevenlabs-pull.js');
 const { createLiveStatusPoller } = require('./lib/live-status-poller.js');
-const { createTwilioClient } = require('./lib/twilio.js');
+const { createTwilioClient, isValidTwilioSignature } = require('./lib/twilio.js');
+const { createLiveTranscripts } = require('./lib/live-transcripts.js');
+const { attachLiveTranscriptSocket } = require('./lib/live-transcript-ws.js');
 const { ElevenLabsClient } = require('@elevenlabs/elevenlabs-js');
 
 // __dirname is a built-in in CommonJS, unlike in ES Modules.
@@ -48,7 +52,25 @@ const TWILIO_AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN;
 const twilio = (TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN)
   ? createTwilioClient({ accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN })
   : null;
-const liveStatusPoller = createLiveStatusPoller({ store: callbackStore, twilio });
+// Live transcription needs a public HTTPS address Twilio can POST to (e.g. an ngrok tunnel).
+// Without PUBLIC_BASE_URL (or Twilio credentials) it stays off and nothing is billed for it.
+const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+const TRANSCRIPTION_CALLBACK_PATH = '/api/twilio/transcription-events';
+const transcriptionCallbackUrl = PUBLIC_BASE_URL ? `${PUBLIC_BASE_URL}${TRANSCRIPTION_CALLBACK_PATH}` : null;
+const liveTranscripts = createLiveTranscripts({
+  store: callbackStore,
+  twilio,
+  statusCallbackUrl: transcriptionCallbackUrl,
+  languageCode: process.env.LIVE_TRANSCRIPTION_LANGUAGE || 'en-US',
+  engine: process.env.LIVE_TRANSCRIPTION_ENGINE || undefined,
+  speechModel: process.env.LIVE_TRANSCRIPTION_SPEECH_MODEL || undefined,
+  // Word by word (default): Twilio sends ~10 requests/second per call while someone talks, which
+  // needs a public server without request limits (e.g. on GCP). LIVE_TRANSCRIPTION_PARTIAL_RESULTS=false
+  // sends one message per finished line instead: use it behind a free ngrok tunnel, which rejects
+  // the word-by-word requests after ~100 (about 10 seconds into a call).
+  partialResults: !/^(0|false|no|off)$/i.test(String(process.env.LIVE_TRANSCRIPTION_PARTIAL_RESULTS || '').trim()),
+});
+const liveStatusPoller = createLiveStatusPoller({ store: callbackStore, twilio, liveTranscripts });
 const app = express();
 
 // ---------- helpers ----------
@@ -144,6 +166,30 @@ app.post('/api/elevenlabs/webhook', express.raw({ type: '*/*', limit: '200mb' })
   }
 });
 
+// ---------- Twilio live transcription callbacks (see lib/live-transcripts.js) ----------
+// Twilio signs each request against the exact URL we gave it, so verify against that URL,
+// not one rebuilt from this request (a tunnel changes host and protocol on the way in).
+
+app.post(TRANSCRIPTION_CALLBACK_PATH, express.urlencoded({ extended: false, limit: '64kb' }), async (req, res) => {
+  const params = req.body || {};
+  const signed = isValidTwilioSignature({
+    authToken: TWILIO_AUTH_TOKEN,
+    url: transcriptionCallbackUrl,
+    params,
+    signature: req.get('x-twilio-signature'),
+  });
+  if (!signed) {
+    console.warn('[live-transcript] rejected callback: missing or invalid Twilio signature (check PUBLIC_BASE_URL matches the tunnel exactly)');
+    return res.status(403).end();
+  }
+  try {
+    await liveTranscripts.handleEvent(params);
+  } catch (err) {
+    console.error('[live-transcript] failed to handle event:', err.message);
+  }
+  res.status(204).end(); // always acknowledge a verified event, so Twilio does not log it as failed
+});
+
 // ---------- API for the demo page ----------
 
 // A synchronous read here, since CommonJS does not support top-level await.
@@ -234,9 +280,13 @@ setInterval(() => {
   liveStatusPoller.pollOnce().catch((err) => console.error('[live-status] poll error:', err.message));
 }, LIVE_STATUS_POLL_INTERVAL_SECS * 1000);
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Demo running at http://localhost:${PORT}`);
   console.log(`  storage driver: ${storage.kind}`);
+  console.log(`  live transcripts: ws://localhost:${PORT}${liveSocket.path}`
+    + (liveTranscripts.enabled
+      ? ` (Twilio posts to ${transcriptionCallbackUrl}; ${liveTranscripts.partialResults ? 'word by word' : 'finished lines only'})`
+      : ' (off: set PUBLIC_BASE_URL and Twilio credentials)'));
   callbackStore.all()
     .then((rows) => console.log(`  callbacks loaded: ${rows.length}`))
     .catch((err) => console.error('  ! could not load callbacks from storage:', err.message));
@@ -244,4 +294,12 @@ app.listen(PORT, () => {
   if (!WEBHOOK_SECRET) console.warn('  ! ELEVENLABS_WEBHOOK_SECRET is not set: webhooks will be rejected');
   if (!API_KEY) console.warn('  ! ELEVENLABS_API_KEY is not set: no token flow, no transcript/audio pull fallback');
   if (!twilio) console.warn('  ! TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN are not set: the admin "End Call" button and live call status updates will not work');
+  if (twilio && !PUBLIC_BASE_URL) console.warn('  ! PUBLIC_BASE_URL is not set: no live transcript during calls (Twilio needs a public URL to post to)');
+});
+
+const liveSocket = attachLiveTranscriptSocket({
+  server,
+  liveTranscripts,
+  store: callbackStore,
+  allowedOrigins: new Set([ADMIN_CLIENT_ORIGIN]),
 });
