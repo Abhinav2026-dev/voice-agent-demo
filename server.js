@@ -353,7 +353,10 @@ app.get('/api/conversations/:id/audio', async (req, res) => {
 // "Call me now" prototype (see routes/callback.js). JSON parsing applies only to this path.
 app.use(
   '/api/callback',
-  express.json({ limit: '1mb' }),
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => { req.rawBody = buf } // Typeform signature check needs the exact bytes
+  }),
   createCallbackRouter({ dataDir: DATA_DIR, campaign, store: callbackStore })
 )
 

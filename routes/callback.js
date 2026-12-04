@@ -34,6 +34,16 @@ const STATUS_TEXT = {
 // fall through to an unexpected dial.
 const SUPPORTED_MODES = new Set(['fake', 'test', 'live']);
 
+// Typeform signs every webhook: "Typeform-Signature: sha256=<base64 HMAC-SHA256 of the raw body>".
+function isValidTypeformSignature(rawBody, header, secret) {
+  if (!secret || !rawBody || !header) return false;
+  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('base64');
+  // Hash both sides so timingSafeEqual gets equal-length buffers and the comparison time reveals nothing.
+  const a = crypto.createHash('sha256').update(String(header)).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
   const MODE = process.env.CALLBACK_MODE || 'fake';
   if (!SUPPORTED_MODES.has(MODE)) {
@@ -43,6 +53,8 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     );
   }
   const ALLOWLIST = new Set((process.env.TEST_ALLOWLIST || '').split(',').map((s) => s.trim()).filter(Boolean));
+  const TYPEFORM_SECRET = process.env.TYPEFORM_SECRET;
+  if (!TYPEFORM_SECRET) console.warn('[callback] TYPEFORM_SECRET is not set: every Typeform request will be rejected');
   const ALLOWED_PREFIXES = (process.env.ALLOWED_COUNTRY_CODES || '+1').split(',').map((s) => s.trim());
   const COOLDOWN_MIN = Number(process.env.PHONE_COOLDOWN_MINUTES ?? 5);
   const IP_LIMIT = Number(process.env.CALLBACKS_PER_IP_PER_10_MIN ?? 3);
@@ -246,9 +258,14 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
   });
 
   router.post('/', async (req, res) => {
-    await logExternalRequest(req);               // full raw body, every field, to data/external-requests.jsonl
-
     const typeform = extractTypeform(req.body);
+    // A Typeform payload is accepted only if Typeform signed it with our shared secret.
+    if (typeform && !isValidTypeformSignature(req.rawBody, req.get('typeform-signature'), TYPEFORM_SECRET)) {
+      console.warn('[callback] rejected Typeform request: missing or invalid signature');
+      return res.status(401).json({ error: 'invalid_signature' });
+    }
+    await logExternalRequest(req);               // full raw body, every field, to data/external-requests.jsonl (accepted requests only)
+
     // Fail closed: a Typeform response is called only when the prospect clearly chose the call option.
     if (typeform && typeform.wantsCall !== true) {
       console.warn(`[callback] Typeform ${typeform.responseToken}: no call option chosen or recognized, skipped`);
