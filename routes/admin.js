@@ -1,5 +1,8 @@
 // Internal admin API backing the "Completed Calls" / "Active Calls" page.
 //
+//   POST /api/admin/login              { username, password } -> { token, expiresIn }  (the only open route here)
+//   Every route below needs  Authorization: Bearer <token>  (see lib/admin-auth.js).
+//
 //   GET  /api/admin/calls              list of calls, newest first (optional ?status=completed|active|failed,
 //                                       ?limit=&?offset= to paginate; omit both for every matching call)
 //   GET  /api/admin/calls/:id          one call's full detail: transcript, summary, data collection, audio flag
@@ -21,9 +24,27 @@ const FINISHED_STATUSES = new Set(['completed', 'declined']);
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 200;
 
-function createAdminRouter({ store, storage, elevenlabsPuller, twilio }) {
+function createAdminRouter({ store, storage, elevenlabsPuller, twilio, auth, loginLimiter }) {
   const calls = createCallsService({ store, storage, elevenlabsPuller });
   const router = express.Router();
+
+  router.post('/login', loginLimiter, async (req, res) => {
+    const { username, password } = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+      return res.status(400).json({ error: 'bad_request', message: 'Username and password are required.' });
+    }
+    const ok = await auth.verifyCredentials(username, password);
+    if (ok === null) {
+      return res.status(503).json({ error: 'auth_unavailable', message: 'Sign-in is temporarily unavailable.' });
+    }
+    if (!ok) {
+      return res.status(401).json({ error: 'invalid_credentials', message: 'Incorrect username or password.' });
+    }
+    res.json(auth.signToken(username));
+  });
+
+  // Everything registered after this line requires a valid token.
+  router.use(auth.requireAdminAuth);
 
   router.get('/calls', async (req, res) => {
     const { status } = req.query;

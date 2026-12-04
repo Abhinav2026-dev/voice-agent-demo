@@ -15,6 +15,7 @@ const express = require('express')
 const path = require('node:path')
 const { createCallbackRouter } = require('./routes/callback.js')
 const { createAdminRouter } = require('./routes/admin.js')
+const { createAdminAuth } = require('./lib/admin-auth.js')
 const {
   createStorage,
   conversationKey,
@@ -186,7 +187,7 @@ app.use(['/api/admin', '/api/conversations'], (req, res, next) => {
   res.set('Access-Control-Expose-Headers', 'X-Total-Count')
   if (req.method === 'OPTIONS' && req.get('Access-Control-Request-Method')) {
     res.set('Access-Control-Allow-Methods', 'GET, HEAD, POST')
-    res.set('Access-Control-Allow-Headers', 'Content-Type')
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
     return res.sendStatus(204)
   }
   next()
@@ -357,9 +358,39 @@ app.use(
 )
 
 // Internal admin API for the "Completed Calls" / "Active Calls" page (see routes/admin.js).
+const adminAuth = createAdminAuth({
+  storage,
+  secret: process.env.ADMIN_JWT_SECRET,
+  ttl: process.env.ADMIN_JWT_TTL || '8h',
+  credentialsKey: process.env.ADMIN_CREDENTIALS_KEY || 'admin/credentials.json'
+})
+// Same in-memory limiter style as sessionLimiter, per IP, for the login route only.
+const LOGINS_PER_MINUTE = Number(process.env.LOGINS_PER_MINUTE) || 10
+const loginHits = new Map()
+function loginLimiter (req, res, next) {
+  const now = Date.now()
+  const recent = (loginHits.get(req.ip) || []).filter(t => now - t < 60_000)
+  if (recent.length >= LOGINS_PER_MINUTE) {
+    return res.status(429).json({
+      error: 'too_many_attempts',
+      message: 'Too many sign-in attempts. Please wait a minute.'
+    })
+  }
+  recent.push(now)
+  loginHits.set(req.ip, recent)
+  next()
+}
 app.use(
   '/api/admin',
-  createAdminRouter({ store: callbackStore, storage, elevenlabsPuller, twilio })
+  express.json({ limit: '10kb' }),
+  createAdminRouter({
+    store: callbackStore,
+    storage,
+    elevenlabsPuller,
+    twilio,
+    auth: adminAuth,
+    loginLimiter
+  })
 )
 
 app.use(express.static(path.join(__dirname, 'public')))
