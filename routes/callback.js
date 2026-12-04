@@ -312,7 +312,7 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     const all = await store.all();
     const now = Date.now();
     const recentFromIp = all.filter((r) => r.ip === req.ip && now - Date.parse(r.createdAt) < 10 * 60_000);
-    if (recentFromIp.length >= IP_LIMIT) {
+    if (!typeform && recentFromIp.length >= IP_LIMIT) {   // signed Typeform requests all come from Typeform's IPs
       return res.status(429).json({ error: 'too_many_requests', message: 'Too many requests. Please wait a few minutes.' });
     }
     const windowRecords = all.filter((r) => r.phone === e164 && now - Date.parse(r.createdAt) < COOLDOWN_MIN * 60_000);
