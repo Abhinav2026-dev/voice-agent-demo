@@ -241,7 +241,7 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
           const c = await r.json();
           next = { initiated: 'ringing', 'in-progress': 'in_call', processing: 'completed', done: 'completed', failed: 'failed' }[c.status] || null;
         }
-      } catch (err) { console.warn('[callback] status check failed:', err.message); }
+      } catch (err) { console.warn(`[callback] status check failed for ${record.id}:`, err.message); }
     }
     if (next && setStatus(record, next)) await store.put(record);
     return record;
@@ -258,6 +258,12 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
       draft: true, hours: CALL_HOURS || null,
     });
   });
+
+  // A refused request is logged with its reason (phone masked), so "why wasn't this lead called?" is answerable from the logs.
+  const refuse = (res, status, body, why) => {
+    console.warn(`[callback] refused ${status} ${body.error}: ${why}`);
+    return res.status(status).json(body);
+  };
 
   router.post('/', async (req, res) => {
     const typeform = extractTypeform(req.body);
@@ -288,41 +294,41 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     // TODO: add CALLBACK_TRUSTED_KEY check before this is exposed beyond our own backend.
     const hasConsentFields = consent !== undefined || consentVersion !== undefined;
     if (hasConsentFields && (consent !== true || consentVersion !== CONSENT_VERSION)) {
-      return res.status(400).json({ error: 'consent_required', message: 'Please tick the box to agree to the call.' });
+      return refuse(res, 400, { error: 'consent_required', message: 'Please tick the box to agree to the call.' }, `consent missing or wrong version (ip=${req.ip})`);
     }
     const parsed = parsePhone(phone, ALLOWED_PREFIXES);
     if (!parsed.ok) {
-      return res.status(400).json({ error: 'invalid_number', message: 'Please enter a valid US, Canadian, or Indian mobile number.' });
+      return refuse(res, 400, { error: 'invalid_number', message: 'Please enter a valid US, Canadian, or Indian mobile number.' }, `number could not be parsed (source=${typeform ? 'typeform' : 'browser'} ip=${req.ip})`);
     }
     const e164 = parsed.e164;
     const allowlisted = ALLOWLIST.has(e164);
 
     if (MODE === 'test' && !allowlisted) {
-      return res.status(403).json({ error: 'not_allowed_in_test_mode', message: 'In test mode, only approved test numbers can be called.' });
+      return refuse(res, 403, { error: 'not_allowed_in_test_mode', message: 'In test mode, only approved test numbers can be called.' }, `${maskPhone(e164)} is not on TEST_ALLOWLIST`);
     }
     if (!parsed.allowedCountry && !allowlisted) {
       const names = ALLOWED_PREFIXES.map((p) => ({ '+1': 'the US and Canada', '+91': 'India' }[p] || p));
-      return res.status(400).json({ error: 'country_not_supported', message: `We can only call numbers in ${names.join(' or ')}.` });
+      return refuse(res, 400, { error: 'country_not_supported', message: `We can only call numbers in ${names.join(' or ')}.` }, `${maskPhone(e164)} is outside ALLOWED_COUNTRY_CODES`);
     }
     if (await isSuppressed(e164)) {
-      return res.status(403).json({ error: 'suppressed', message: 'We cannot call this number.' });
+      return refuse(res, 403, { error: 'suppressed', message: 'We cannot call this number.' }, `${maskPhone(e164)} is on the suppression list`);
     }
     if (!withinCallingHours(new Date(), CALL_TZ, CALL_HOURS)) {
-      return res.status(409).json({ error: 'outside_hours', message: `Calls are made between ${CALL_HOURS}. Please try again then.` });
+      return refuse(res, 409, { error: 'outside_hours', message: `Calls are made between ${CALL_HOURS}. Please try again then.` }, `${maskPhone(e164)} requested outside calling hours ${CALL_HOURS} ${CALL_TZ}`);
     }
 
     const all = await store.all();
     const now = Date.now();
     const recentFromIp = all.filter((r) => r.ip === req.ip && now - Date.parse(r.createdAt) < 10 * 60_000);
     if (!typeform && recentFromIp.length >= IP_LIMIT) {   // signed Typeform requests all come from Typeform's IPs
-      return res.status(429).json({ error: 'too_many_requests', message: 'Too many requests. Please wait a few minutes.' });
+      return refuse(res, 429, { error: 'too_many_requests', message: 'Too many requests. Please wait a few minutes.' }, `ip ${req.ip} reached ${IP_LIMIT} requests in 10 minutes`);
     }
     const windowRecords = all.filter((r) => r.phone === e164 && now - Date.parse(r.createdAt) < COOLDOWN_MIN * 60_000);
     // Resolve any stale "stuck" calls to failed before deciding whether this is a duplicate request.
     for (const r of windowRecords) await refresh(r);
     const duplicate = windowRecords.find((r) => r.status !== 'failed');
     if (duplicate) {
-      return res.status(409).json({ error: 'already_requested', id: duplicate.id, message: 'A call to this number was just requested.' });
+      return refuse(res, 409, { error: 'already_requested', id: duplicate.id, message: 'A call to this number was just requested.' }, `${maskPhone(e164)} already has call ${duplicate.id} (status ${duplicate.status}) within the ${COOLDOWN_MIN} min cooldown`);
     }
 
     const record = {
@@ -361,7 +367,7 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     }
 
     if (!API_KEY || !AGENT_ID || !PHONE_ID) {
-      return res.status(500).json({ error: 'not_configured', message: 'The call service is not set up yet.' });
+      return refuse(res, 500, { error: 'not_configured', message: 'The call service is not set up yet.' }, 'ELEVENLABS_API_KEY, ELEVENLABS_AGENT_ID or ELEVENLABS_PHONE_NUMBER_ID is missing');
     }
     await store.put(record);
     try {
@@ -374,10 +380,16 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
       record.callSid = result.callSid ?? null;
       setStatus(record, 'dialing');
       await store.put(record);
-      console.log(`[callback] dialing ${maskPhone(e164)} (${record.id}) conversation ${record.conversationId}`);
+      console.log(`[callback] dialing id=${record.id} to=${maskPhone(e164)} conversation=${record.conversationId} callSid=${record.callSid}`);
       return res.status(202).json(publicView(record));
     } catch (err) {
-      console.error(`[callback] dial failed for ${maskPhone(e164)}:`, err.statusCode ?? '', err.message);
+      // Full provider detail for debugging, with the phone number masked (the dashboard keeps the full text).
+      const mask = (s) => String(s ?? '').split(e164).join(maskPhone(e164));
+      const body = err.body ? mask(typeof err.body === 'string' ? err.body : JSON.stringify(err.body)).slice(0, 500) : '';
+      console.error(
+        `[callback] dial failed id=${record.id} to=${maskPhone(e164)} source=${typeform ? 'typeform' : 'browser'}` +
+          ` status=${err.statusCode ?? 'n/a'} message="${mask(err.message)}"${body ? ` body=${body}` : ''}`
+      );
       record.error = `dial_failed ${err.statusCode ?? ''}`.trim();
       record.errorDetail = String(err.message || '').slice(0, 300); // shown to admins on the dashboard
       setStatus(record, 'failed');
