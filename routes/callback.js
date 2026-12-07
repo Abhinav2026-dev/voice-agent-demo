@@ -216,7 +216,9 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
   // Works out the current status. In fake mode it is simulated from the elapsed time.
   // In test mode it asks ElevenLabs. Their status names are my reading of the API: check them on a real call.
   async function refresh(record) {
-    if (['completed', 'failed'].includes(record.status)) return record;
+    // "declined" is final too (set from Twilio by lib/live-status-poller.js). ElevenLabs keeps an
+    // unanswered call at "initiated" forever, so checking it here would turn declined back into ringing.
+    if (['completed', 'failed', 'declined'].includes(record.status)) return record;
 
     const lastChange = record.history[record.history.length - 1]?.at ?? record.createdAt;
     const staleSecs = (Date.now() - Date.parse(lastChange)) / 1000;
@@ -364,6 +366,10 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     await store.put(record);
     try {
       const result = await dial(record);
+      // ElevenLabs can return normally even when Twilio refused to place the call.
+      if (result.success === false) {
+        throw Object.assign(new Error(result.message || 'call_not_created'), { statusCode: 'not_created' });
+      }
       record.conversationId = result.conversationId ?? null;
       record.callSid = result.callSid ?? null;
       setStatus(record, 'dialing');
@@ -373,9 +379,12 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     } catch (err) {
       console.error(`[callback] dial failed for ${maskPhone(e164)}:`, err.statusCode ?? '', err.message);
       record.error = `dial_failed ${err.statusCode ?? ''}`.trim();
+      record.errorDetail = String(err.message || '').slice(0, 300); // shown to admins on the dashboard
       setStatus(record, 'failed');
       await store.put(record);
-      return res.status(502).json({ error: 'dial_failed', message: 'We could not start the call. Please try again later.' });
+      // Typeform resends webhooks that get an error, which would dial the same number again.
+      // The failure is already on the record and the dashboard, so tell Typeform it was received.
+      return res.status(typeform ? 200 : 502).json({ error: 'dial_failed', message: 'We could not start the call. Please try again later.' });
     }
   });
 
