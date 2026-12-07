@@ -224,11 +224,16 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
     const staleSecs = (Date.now() - Date.parse(lastChange)) / 1000;
     if (staleSecs > STALE_SECS) {
       record.error = 'timeout_no_response';
-      if (setStatus(record, 'failed')) await store.put(record);
+      const was = record.status;
+      if (setStatus(record, 'failed')) {
+        console.warn(`[callback] timeout id=${record.id} to=${maskPhone(record.phone)} ${was} -> failed: no status update for ${Math.round(staleSecs)}s (limit ${STALE_SECS}s) callSid=${record.callSid}`);
+        await store.put(record);
+      }
       return record;
     }
 
     let next = null;
+    let elStatus = null; // what ElevenLabs reported, kept for the log line below
     if (record.mode === 'fake') {
       const s = (Date.now() - Date.parse(record.createdAt)) / 1000;
       next = s < 2 ? 'dialing' : s < 5 ? 'ringing' : s < 10 ? 'in_call' : 'completed';
@@ -239,11 +244,19 @@ function createCallbackRouter({ dataDir, campaign, store: injectedStore }) {
         });
         if (r.ok) {
           const c = await r.json();
+          elStatus = c.status;
           next = { initiated: 'ringing', 'in-progress': 'in_call', processing: 'completed', done: 'completed', failed: 'failed' }[c.status] || null;
+          if (!next) console.warn(`[callback] id=${record.id}: unrecognized ElevenLabs status "${c.status}", status left as ${record.status}`);
+        } else {
+          console.warn(`[callback] id=${record.id}: ElevenLabs status check returned HTTP ${r.status}`);
         }
       } catch (err) { console.warn(`[callback] status check failed for ${record.id}:`, err.message); }
     }
-    if (next && setStatus(record, next)) await store.put(record);
+    const before = record.status;
+    if (next && setStatus(record, next)) {
+      console.log(`[callback] status id=${record.id} to=${maskPhone(record.phone)} ${before} -> ${next} (source: ${elStatus ? `ElevenLabs "${elStatus}"` : record.mode === 'fake' ? 'fake mode' : 'unknown'})`);
+      await store.put(record);
+    }
     return record;
   }
 
